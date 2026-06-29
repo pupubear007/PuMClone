@@ -1,0 +1,23 @@
+[package]
+name = "pumclone-desktop"
+version.workspace = true
+edition.workspace = true
+description = "PuMClone molecular biology workbench"
+
+[lib]
+name = "pumclone_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+serde = { workspace = true }
+serde_json = { workspace = true }
+pum-core = { path = "../../../crates/pum-core" }
+pum-bio = { path = "../../../crates/pum-bio" }
+pum-io = { path = "../../../crates/pum-io" }

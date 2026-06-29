@@ -1,0 +1,9 @@
+[package]
+name = "pum-bio"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pum-core = { path = "../pum-core" }
+serde = { workspace = true }
+thiserror = { workspace = true }
