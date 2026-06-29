@@ -1,4 +1,4 @@
-use pum_core::{Feature, SequenceDocument, Strand, Topology};
+use pum_core::{Feature, FeatureSegment, SequenceDocument, Strand, Topology};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -117,10 +117,9 @@ struct FeatureBuilder {
     strand: Strand,
     label: String,
     qualifiers: std::collections::HashMap<String, String>,
-    /// Key of the qualifier currently being parsed (for multi-line values).
     open_qualifier_key: Option<String>,
-    /// Original GenBank location string when join/order/compound.
     location_raw: Option<String>,
+    segments: Vec<FeatureSegment>,
 }
 
 impl FeatureBuilder {
@@ -137,6 +136,7 @@ impl FeatureBuilder {
             },
         );
         f.qualifiers = self.qualifiers;
+        f.segments = self.segments;
         if let Some(raw) = self.location_raw {
             f.qualifiers.insert("_location_raw".into(), raw);
         }
@@ -144,29 +144,34 @@ impl FeatureBuilder {
     }
 }
 
+struct ParsedLocation {
+    start: usize,
+    end: usize,
+    strand: Strand,
+    segments: Vec<FeatureSegment>,
+    location_raw: Option<String>,
+}
+
 fn parse_feature_header(line: &str) -> Option<FeatureBuilder> {
     let trimmed = line.trim();
     let mut parts = trimmed.splitn(2, char::is_whitespace);
     let feature_type = parts.next()?.to_string();
     let location = parts.next()?.trim().replace(' ', "");
-    let (start, end, strand) = parse_location(&location)?;
+    let parsed = parse_location(&location)?;
     Some(FeatureBuilder {
         feature_type,
-        start,
-        end,
-        strand,
+        start: parsed.start,
+        end: parsed.end,
+        strand: parsed.strand,
         label: String::new(),
         qualifiers: std::collections::HashMap::new(),
         open_qualifier_key: None,
-        location_raw: if location.contains("join") || location.contains("order") {
-            Some(location)
-        } else {
-            None
-        },
+        location_raw: parsed.location_raw,
+        segments: parsed.segments,
     })
 }
 
-fn parse_location(loc: &str) -> Option<(usize, usize, Strand)> {
+fn parse_location(loc: &str) -> Option<ParsedLocation> {
     let strand = if loc.contains("complement") {
         Strand::Reverse
     } else {
@@ -190,15 +195,52 @@ fn parse_location(loc: &str) -> Option<(usize, usize, Strand)> {
         return None;
     }
 
-    // GenBank uses 1-based inclusive coordinates; store 0-based half-open [start, end).
-    // join()/order() locations are collapsed to spanning min..max; see _location_raw qualifier.
-    let start = nums.iter().min().copied().unwrap_or(nums[0]).saturating_sub(1);
-    let end = *nums.iter().max().unwrap_or(&nums[0]);
-    if nums.len() == 1 && !loc.contains("..") {
-        // Single-base feature at position N → [N-1, N)
-        return Some((start, start + 1, strand));
+    let is_compound = loc.contains("join") || loc.contains("order");
+    let mut segments = Vec::new();
+    if is_compound && nums.len() >= 2 {
+        let pairs: Vec<_> = nums.chunks(2).filter(|c| c.len() == 2).collect();
+        for pair in pairs {
+            let s = pair[0].saturating_sub(1);
+            let e = pair[1];
+            segments.push(FeatureSegment { start: s, end: e });
+        }
     }
-    Some((start, end, strand))
+
+    let start = segments
+        .first()
+        .map(|s| s.start)
+        .unwrap_or_else(|| nums.iter().min().copied().unwrap_or(nums[0]).saturating_sub(1));
+    let end = segments
+        .last()
+        .map(|s| s.end)
+        .unwrap_or(*nums.iter().max().unwrap_or(&nums[0]));
+
+    if nums.len() == 1 && !loc.contains("..") {
+        return Some(ParsedLocation {
+            start,
+            end: start + 1,
+            strand,
+            segments: vec![FeatureSegment {
+                start,
+                end: start + 1,
+            }],
+            location_raw: None,
+        });
+    }
+
+    if segments.is_empty() {
+        let s = nums.iter().min().copied().unwrap_or(nums[0]).saturating_sub(1);
+        let e = *nums.iter().max().unwrap_or(&nums[0]);
+        segments.push(FeatureSegment { start: s, end: e });
+    }
+
+    Some(ParsedLocation {
+        start,
+        end,
+        strand,
+        segments,
+        location_raw: is_compound.then(|| loc.to_string()),
+    })
 }
 
 fn parse_feature_qualifier(line: &str, fb: &mut FeatureBuilder) {
@@ -231,7 +273,7 @@ fn apply_qualifier(fb: &mut FeatureBuilder, key: &str, val: String) {
 }
 
 fn truncate_label(s: &str) -> String {
-    let one_line = s.replace('\n', " ").replace(';', " ");
+    let one_line = s.replace(['\n', ';'], " ");
     if one_line.len() > 48 {
         format!("{}…", &one_line[..45])
     } else {
@@ -259,14 +301,24 @@ pub fn write_genbank(doc: &SequenceDocument) -> String {
     out.push_str("FEATURES             Location/Qualifiers\n");
 
     for feature in &doc.features {
+        let segs = feature.display_segments(doc.length());
+        let range = if segs.len() > 1 {
+            let parts: Vec<String> = segs
+                .iter()
+                .map(|s| format!("{}..{}", s.start + 1, s.end))
+                .collect();
+            format!("join({})", parts.join(","))
+        } else {
+            format!("{}..{}", segs[0].start + 1, segs[0].end)
+        };
         let location = match feature.strand {
-            Strand::Forward => format!("{}..{}", feature.start + 1, feature.end),
-            Strand::Reverse => format!("complement({}..{})", feature.start + 1, feature.end),
+            Strand::Forward => range,
+            Strand::Reverse => format!("complement({range})"),
         };
         out.push_str(&format!("     {} {}\n", pad_type(&feature.feature_type), location));
         out.push_str(&format!("                     /label=\"{}\"\n", feature.label));
         for (k, v) in &feature.qualifiers {
-            if k != "label" {
+            if k != "label" && !k.starts_with('_') {
                 out.push_str(&format!("                     /{}=\"{}\"\n", k, v));
             }
         }
@@ -327,6 +379,34 @@ ORIGIN
         assert_eq!(doc.length(), 10);
         assert_eq!(doc.topology, Topology::Circular);
         assert_eq!(doc.features.len(), 1);
+    }
+
+    #[test]
+    fn genbank_round_trip_preserves_features() {
+        let gb = r#"LOCUS       RTTest              100 bp ds-DNA     circular UNK
+FEATURES             Location/Qualifiers
+     CDS             join(80..100,1..20)
+                     /label="wrap CDS"
+     promoter        5
+                     /label="P5"
+ORIGIN
+        1 aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa
+       61 aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa
+//
+"#;
+        let doc = parse_genbank(gb).unwrap();
+        assert_eq!(doc.features.len(), 2);
+        let wrap = doc.features.iter().find(|f| f.label == "wrap CDS").unwrap();
+        assert_eq!(wrap.segments.len(), 2);
+        assert_eq!(wrap.segments[0].start, 79);
+        assert_eq!(wrap.segments[1].end, 20);
+
+        let written = write_genbank(&doc);
+        let round = parse_genbank(&written).unwrap();
+        let wrap2 = round.features.iter().find(|f| f.label == "wrap CDS").unwrap();
+        assert_eq!(wrap2.segments.len(), 2);
+        assert_eq!(wrap2.segments[0].start, wrap.segments[0].start);
+        assert_eq!(wrap2.segments[1].end, wrap.segments[1].end);
     }
 
     #[test]

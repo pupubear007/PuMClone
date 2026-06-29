@@ -19,11 +19,11 @@ pub fn parse_fasta(content: &str) -> Result<Vec<SequenceDocument>, FastaError> {
         if line.is_empty() {
             continue;
         }
-        if line.starts_with('>') {
+        if let Some(header) = line.strip_prefix('>') {
             if !name.is_empty() && !sequence.is_empty() {
                 docs.push(SequenceDocument::new(name.clone(), sequence.clone(), Topology::Linear));
             }
-            name = line[1..].trim().to_string();
+            name = header.trim().to_string();
             sequence.clear();
         } else {
             sequence.push_str(line);

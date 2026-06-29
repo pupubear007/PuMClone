@@ -1,14 +1,23 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReverseCutMode {
+    /// Palindromic: cut downstream at `position + cut_index_reverse`.
+    Downstream,
+    /// Type IIS antisense: cut upstream at `position - cut_index_reverse` (wraps on circular).
+    Upstream,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RestrictionEnzyme {
     pub name: String,
     pub site: String,
-    /// Top-strand cut offset from 5' start of recognition when motif is on the top strand.
+    /// Top-strand cut offset downstream from motif start (forward recognition on top strand).
     pub cut_index_forward: usize,
-    /// Top-strand cut offset from 5' start of the RC motif when recognition is on bottom strand.
+    /// Offset used for reverse-strand recognition (interpretation depends on `reverse_cut_mode`).
     pub cut_index_reverse: usize,
-    /// 5' overhang length in bp (0 = blunt, 4 = typical sticky end).
+    pub reverse_cut_mode: ReverseCutMode,
+    /// Signed overhang: positive = 5′, negative = 3′, zero = blunt.
     pub overhang: i8,
 }
 
@@ -17,11 +26,17 @@ impl RestrictionEnzyme {
         self.site.len()
     }
 
-    pub fn top_strand_cut(&self, position: usize, strand: i8) -> usize {
+    pub fn top_strand_cut(&self, position: usize, strand: i8, seq_len: usize) -> usize {
+        let len = seq_len.max(1);
         if strand >= 0 {
-            position + self.cut_index_forward
+            (position + self.cut_index_forward) % len
         } else {
-            position + self.cut_index_reverse
+            match self.reverse_cut_mode {
+                ReverseCutMode::Downstream => (position + self.cut_index_reverse) % len,
+                ReverseCutMode::Upstream => {
+                    (position + len - (self.cut_index_reverse % len)) % len
+                }
+            }
         }
     }
 }
@@ -33,47 +48,69 @@ pub fn common_enzymes() -> Vec<RestrictionEnzyme> {
         palindromic("HindIII", "AAGCTT", 1, 4),
         palindromic("XhoI", "CTCGAG", 1, 4),
         palindromic("NotI", "GCGGCCGC", 2, 4),
-        palindromic("PstI", "CTGCAG", 5, 4),
+        three_prime("PstI", "CTGCAG", 5, -4),
         palindromic("SalI", "GTCGAC", 1, 4),
-        palindromic("KpnI", "GGTACC", 5, 4),
-        palindromic("SacI", "GAGCTC", 5, 4),
+        three_prime("KpnI", "GGTACC", 5, -4),
+        three_prime("SacI", "GAGCTC", 5, -4),
         palindromic("SpeI", "ACTAGT", 1, 4),
         palindromic("NdeI", "CATATG", 2, 4),
         palindromic("XbaI", "TCTAGA", 1, 4),
-        palindromic("ApaI", "GGGCCC", 5, 4),
-        palindromic("SmaI", "CCCGGG", 3, 0),
-        palindromic("EcoRV", "GATATC", 3, 0),
-        palindromic("ScaI", "AGTACT", 3, 0),
-        palindromic("PvuII", "CAGCTG", 3, 0),
-        palindromic("DraI", "TTTAAA", 3, 0),
+        three_prime("ApaI", "GGGCCC", 5, -4),
+        blunt("SmaI", "CCCGGG", 3),
+        blunt("EcoRV", "GATATC", 3),
+        blunt("ScaI", "AGTACT", 3),
+        blunt("PvuII", "CAGCTG", 3),
+        blunt("DraI", "TTTAAA", 3),
         palindromic("BglII", "AGATCT", 1, 4),
         palindromic("NcoI", "CCATGG", 1, 4),
         palindromic("AgeI", "ACCGGT", 1, 4),
         palindromic("MfeI", "CAATTG", 1, 4),
-        // Type IIS — asymmetric cut positions
-        enzyme("BsaI", "GGTCTC", 7, 1, 4),
-        enzyme("BbsI", "GAAGAC", 7, 1, 4),
-        enzyme("BsmBI", "CGTCTC", 7, 1, 4),
+        type_iis("BsaI", "GGTCTC", 6, 5, 4),
+        type_iis("BbsI", "GAAGAC", 6, 5, 4),
+        type_iis("BsmBI", "CGTCTC", 6, 5, 4),
     ]
 }
 
 fn palindromic(name: &str, site: &str, cut: usize, overhang: i8) -> RestrictionEnzyme {
-    let rev = site.len() - cut;
-    enzyme(name, site, cut, rev, overhang)
-}
-
-fn enzyme(
-    name: &str,
-    site: &str,
-    cut_forward: usize,
-    cut_reverse: usize,
-    overhang: i8,
-) -> RestrictionEnzyme {
     RestrictionEnzyme {
         name: name.into(),
         site: site.into(),
-        cut_index_forward: cut_forward,
-        cut_index_reverse: cut_reverse,
+        cut_index_forward: cut,
+        cut_index_reverse: site.len() - cut,
+        reverse_cut_mode: ReverseCutMode::Downstream,
+        overhang,
+    }
+}
+
+fn three_prime(name: &str, site: &str, cut: usize, overhang: i8) -> RestrictionEnzyme {
+    RestrictionEnzyme {
+        name: name.into(),
+        site: site.into(),
+        cut_index_forward: cut,
+        cut_index_reverse: site.len() - cut,
+        reverse_cut_mode: ReverseCutMode::Downstream,
+        overhang,
+    }
+}
+
+fn blunt(name: &str, site: &str, cut: usize) -> RestrictionEnzyme {
+    RestrictionEnzyme {
+        name: name.into(),
+        site: site.into(),
+        cut_index_forward: cut,
+        cut_index_reverse: site.len() - cut,
+        reverse_cut_mode: ReverseCutMode::Downstream,
+        overhang: 0,
+    }
+}
+
+fn type_iis(name: &str, site: &str, cut_fwd: usize, cut_rev_upstream: usize, overhang: i8) -> RestrictionEnzyme {
+    RestrictionEnzyme {
+        name: name.into(),
+        site: site.into(),
+        cut_index_forward: cut_fwd,
+        cut_index_reverse: cut_rev_upstream,
+        reverse_cut_mode: ReverseCutMode::Upstream,
         overhang,
     }
 }

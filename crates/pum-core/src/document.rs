@@ -50,6 +50,12 @@ impl Strand {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FeatureSegment {
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Feature {
     pub id: String,
     pub feature_type: String,
@@ -59,6 +65,31 @@ pub struct Feature {
     pub label: String,
     pub color: String,
     pub qualifiers: std::collections::HashMap<String, String>,
+    /// Non-empty for join()/origin-spanning features; each segment is [start, end) half-open.
+    #[serde(default)]
+    pub segments: Vec<FeatureSegment>,
+}
+
+impl Feature {
+    pub fn display_segments(&self, seq_len: usize) -> Vec<FeatureSegment> {
+        if !self.segments.is_empty() {
+            return self.segments.clone();
+        }
+        if self.end >= self.start {
+            vec![FeatureSegment {
+                start: self.start,
+                end: self.end,
+            }]
+        } else {
+            vec![
+                FeatureSegment {
+                    start: self.start,
+                    end: seq_len,
+                },
+                FeatureSegment { start: 0, end: self.end },
+            ]
+        }
+    }
 }
 
 impl Feature {
@@ -79,6 +110,7 @@ impl Feature {
             strand,
             label: label.into(),
             qualifiers: std::collections::HashMap::new(),
+            segments: Vec::new(),
         }
     }
 }
@@ -145,6 +177,10 @@ impl SequenceDocument {
 
     pub fn touch(&mut self) {
         self.updated_at = Utc::now();
+    }
+
+    pub fn is_dna(&self) -> bool {
+        self.alphabet == Alphabet::Dna
     }
 }
 

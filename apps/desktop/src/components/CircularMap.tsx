@@ -1,6 +1,10 @@
 import { useMemo } from "react";
 import type { RestrictionSite, SequenceDocument } from "../types";
-import { assignFeatureRings, featureLabel, featureLength } from "../utils/features";
+import {
+  assignFeatureRings,
+  featureLabel,
+  posToDeg,
+} from "../utils/features";
 
 interface Props {
   sequence: SequenceDocument;
@@ -46,10 +50,6 @@ function annularSlice(
     `A ${r0} ${r0} 0 ${large} 0 ${p3.x} ${p3.y}`,
     "Z",
   ].join(" ");
-}
-
-function posToDeg(pos: number, length: number, rotation: number) {
-  return (pos / length) * 360 + rotation;
 }
 
 function arrowHead(
@@ -98,6 +98,7 @@ export function CircularMap({
   }, [length]);
 
   const outerR = TRACK_INNER + (maxRing + 1) * (TRACK_HEIGHT + TRACK_GAP) + 24;
+  const featureCount = new Set(slots.map((s) => s.feature.id)).size;
 
   return (
     <div className="flex flex-col items-center gap-4">
@@ -119,7 +120,6 @@ export function CircularMap({
           window.addEventListener("mouseup", onUp);
         }}
       >
-        {/* Backbone circle */}
         <circle
           cx={CX}
           cy={CY}
@@ -129,7 +129,6 @@ export function CircularMap({
           strokeWidth={2}
         />
 
-        {/* Scale ticks on backbone */}
         {ticks.map((pos) => {
           const deg = posToDeg(pos, length, rotation);
           const a = polar(CX, CY, BACKBONE_R - 4, deg);
@@ -152,7 +151,6 @@ export function CircularMap({
           );
         })}
 
-        {/* Restriction sites */}
         {sites.map((site, i) => {
           const deg = posToDeg(site.position, length, rotation);
           const a = polar(CX, CY, BACKBONE_R - 8, deg);
@@ -172,13 +170,11 @@ export function CircularMap({
           );
         })}
 
-        {/* Feature arcs */}
-        {slots.map(({ feature, ring }) => {
+        {slots.map(({ feature, segment, ring }) => {
           const r0 = TRACK_INNER + ring * (TRACK_HEIGHT + TRACK_GAP);
           const r1 = r0 + TRACK_HEIGHT;
-          const span = featureLength(feature, length);
-          const startDeg = posToDeg(feature.start, length, rotation);
-          const endDeg = startDeg + (span / length) * 360;
+          const startDeg = posToDeg(segment.start, length, rotation);
+          const endDeg = posToDeg(segment.end, length, rotation);
           const selected = feature.id === selectedFeatureId;
           const label = featureLabel(feature);
           const midDeg = startDeg + (endDeg - startDeg) / 2;
@@ -188,7 +184,7 @@ export function CircularMap({
 
           return (
             <g
-              key={feature.id}
+              key={`${feature.id}-${segment.start}-${segment.end}`}
               className="cursor-pointer"
               onClick={(e) => {
                 e.stopPropagation();
@@ -237,7 +233,7 @@ export function CircularMap({
         </text>
       </svg>
       <p className="text-xs text-[var(--text-secondary)]">
-        Drag to rotate · Click a feature to select · {slots.length} features shown
+        Drag to rotate · Click a feature to select · {featureCount} features shown
       </p>
     </div>
   );

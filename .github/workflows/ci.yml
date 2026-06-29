@@ -31,6 +31,9 @@ jobs:
       - name: install
         working-directory: apps/desktop
         run: npm ci
+      - name: test
+        working-directory: apps/desktop
+        run: npm test
       - name: typecheck
         working-directory: apps/desktop
         run: npm run build

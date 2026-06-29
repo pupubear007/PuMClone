@@ -5,7 +5,7 @@ use pum_bio::{
     simulate_digest, DigestFragment, RestrictionEnzyme, RestrictionSite,
 };
 use pum_core::{
-    AppState, Feature, HistoryEvent, Project, SavedProject, SequenceDocument, Topology,
+    Alphabet, AppState, Feature, HistoryEvent, Project, SavedProject, SequenceDocument, Topology,
     normalize_sequence, reverse_complement,
 };
 use pum_io::{parse_fasta, parse_genbank, write_fasta, write_genbank};
@@ -42,6 +42,13 @@ where
 {
     let mut app = state.state.lock().map_err(|e| e.to_string())?;
     f(&mut app)
+}
+
+fn require_dna(seq: &SequenceDocument) -> Result<(), String> {
+    if seq.alphabet != Alphabet::Dna {
+        return Err("This operation requires a DNA sequence".into());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -140,7 +147,7 @@ fn remove_sequence(state: State<'_, AppHandle>, id: String) -> Result<Project, S
             .project
             .get_sequence(&id)
             .map(|s| s.name.clone())
-            .unwrap_or_else(|| "sequence".into());
+            .ok_or_else(|| format!("Sequence {id} not found"))?;
         app.record_change(
             "remove_sequence",
             format!("Removed {name}"),
@@ -158,6 +165,9 @@ fn update_sequence(
     document: SequenceDocument,
 ) -> Result<SequenceDocument, String> {
     with_state(&state, |app| {
+        if app.project.get_sequence(&document.id).is_none() {
+            return Err("Sequence not found".into());
+        }
         let id = document.id.clone();
         let name = document.name.clone();
         app.record_change(
@@ -169,7 +179,7 @@ fn update_sequence(
         let seq = app
             .project
             .get_sequence_mut(&document.id)
-            .ok_or("Sequence not found")?;
+            .expect("sequence exists");
         *seq = document;
         seq.touch();
         Ok(seq.clone())
@@ -183,6 +193,9 @@ fn add_feature(
     feature: Feature,
 ) -> Result<SequenceDocument, String> {
     with_state(&state, |app| {
+        if app.project.get_sequence(&sequence_id).is_none() {
+            return Err("Sequence not found".into());
+        }
         app.record_change(
             "add_feature",
             format!("Added feature {}", feature.label),
@@ -192,8 +205,41 @@ fn add_feature(
         let seq = app
             .project
             .get_sequence_mut(&sequence_id)
-            .ok_or("Sequence not found")?;
+            .expect("sequence exists");
         seq.features.push(feature);
+        seq.touch();
+        Ok(seq.clone())
+    })
+}
+
+#[tauri::command]
+fn update_feature(
+    state: State<'_, AppHandle>,
+    sequence_id: String,
+    feature: Feature,
+) -> Result<SequenceDocument, String> {
+    with_state(&state, |app| {
+        let exists = app
+            .project
+            .get_sequence(&sequence_id)
+            .map(|s| s.features.iter().any(|f| f.id == feature.id))
+            .unwrap_or(false);
+        if !exists {
+            return Err("Sequence or feature not found".into());
+        }
+        app.record_change(
+            "update_feature",
+            format!("Updated feature {}", feature.label),
+            sequence_id.clone(),
+            serde_json::json!({ "label": feature.label }),
+        );
+        let seq = app
+            .project
+            .get_sequence_mut(&sequence_id)
+            .expect("sequence exists");
+        if let Some(existing) = seq.features.iter_mut().find(|f| f.id == feature.id) {
+            *existing = feature;
+        }
         seq.touch();
         Ok(seq.clone())
     })
@@ -206,6 +252,9 @@ fn delete_feature(
     feature_id: String,
 ) -> Result<SequenceDocument, String> {
     with_state(&state, |app| {
+        if app.project.get_sequence(&sequence_id).is_none() {
+            return Err("Sequence not found".into());
+        }
         app.record_change(
             "delete_feature",
             "Deleted feature",
@@ -215,7 +264,7 @@ fn delete_feature(
         let seq = app
             .project
             .get_sequence_mut(&sequence_id)
-            .ok_or("Sequence not found")?;
+            .expect("sequence exists");
         seq.features.retain(|f| f.id != feature_id);
         seq.touch();
         Ok(seq.clone())
@@ -229,6 +278,9 @@ fn set_topology(
     topology: Topology,
 ) -> Result<SequenceDocument, String> {
     with_state(&state, |app| {
+        if app.project.get_sequence(&sequence_id).is_none() {
+            return Err("Sequence not found".into());
+        }
         let label = if topology == Topology::Circular {
             "circular"
         } else {
@@ -243,7 +295,7 @@ fn set_topology(
         let seq = app
             .project
             .get_sequence_mut(&sequence_id)
-            .ok_or("Sequence not found")?;
+            .expect("sequence exists");
         seq.topology = topology;
         seq.touch();
         Ok(seq.clone())
@@ -256,6 +308,11 @@ fn reverse_complement_sequence(
     sequence_id: String,
 ) -> Result<SequenceDocument, String> {
     with_state(&state, |app| {
+        let dna = app
+            .project
+            .get_sequence(&sequence_id)
+            .ok_or("Sequence not found")?;
+        require_dna(dna)?;
         app.record_change(
             "reverse_complement",
             "Reverse complemented sequence",
@@ -265,7 +322,7 @@ fn reverse_complement_sequence(
         let seq = app
             .project
             .get_sequence_mut(&sequence_id)
-            .ok_or("Sequence not found")?;
+            .expect("sequence exists");
         seq.sequence = reverse_complement(&seq.sequence);
         for feature in &mut seq.features {
             let len = seq.sequence.len();
@@ -315,7 +372,11 @@ fn simulate_restriction_digest(
     sequence: String,
     enzyme_name: String,
     topology: Topology,
+    alphabet: Alphabet,
 ) -> Result<DigestResult, String> {
+    if alphabet != Alphabet::Dna {
+        return Err("Restriction digest requires a DNA sequence".into());
+    }
     let enzyme = find_enzyme(&enzyme_name).ok_or_else(|| format!("Unknown enzyme: {enzyme_name}"))?;
     let circular = topology == Topology::Circular;
     let sites = pum_bio::find_sites(&sequence, &enzyme, circular);
@@ -335,6 +396,11 @@ fn detect_orfs(
     add_as_features: bool,
 ) -> Result<SequenceDocument, String> {
     with_state(&state, |app| {
+        let dna = app
+            .project
+            .get_sequence(&sequence_id)
+            .ok_or("Sequence not found")?;
+        require_dna(dna)?;
         app.record_change(
             "detect_orfs",
             "Detected open reading frames",
@@ -344,7 +410,7 @@ fn detect_orfs(
         let seq = app
             .project
             .get_sequence_mut(&sequence_id)
-            .ok_or("Sequence not found")?;
+            .expect("sequence exists");
         let orfs = find_orfs_with_topology(&seq.sequence, min_length, seq.topology);
         if add_as_features {
             seq.features.extend(orfs_to_features(&orfs));
@@ -408,6 +474,9 @@ fn insert_sequence(
     insert: String,
 ) -> Result<SequenceDocument, String> {
     with_state(&state, |app| {
+        if app.project.get_sequence(&sequence_id).is_none() {
+            return Err("Sequence not found".into());
+        }
         app.record_change(
             "insert_sequence",
             format!("Inserted {} bp", insert.len()),
@@ -417,7 +486,7 @@ fn insert_sequence(
         let seq = app
             .project
             .get_sequence_mut(&sequence_id)
-            .ok_or("Sequence not found")?;
+            .expect("sequence exists");
         let insert = normalize_sequence(&insert);
         let pos = position.min(seq.sequence.len());
         seq.sequence.insert_str(pos, &insert);
@@ -457,6 +526,7 @@ pub fn run() {
             remove_sequence,
             update_sequence,
             add_feature,
+            update_feature,
             delete_feature,
             set_topology,
             reverse_complement_sequence,

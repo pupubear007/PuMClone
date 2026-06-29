@@ -1,6 +1,11 @@
 export type Topology = "linear" | "circular";
 export type Strand = 1 | -1;
 
+export interface FeatureSegment {
+  start: number;
+  end: number;
+}
+
 export interface Feature {
   id: string;
   feature_type: string;
@@ -10,6 +15,7 @@ export interface Feature {
   label: string;
   color: string;
   qualifiers: Record<string, string>;
+  segments?: FeatureSegment[];
 }
 
 export interface SequenceDocument {
@@ -35,7 +41,9 @@ export interface Project {
 export interface RestrictionEnzyme {
   name: string;
   site: string;
-  cut_index: number;
+  cut_index_forward: number;
+  cut_index_reverse: number;
+  reverse_cut_mode: "downstream" | "upstream";
   overhang: number;
 }
 
@@ -71,3 +79,11 @@ export interface HistoryEvent {
 }
 
 export type ViewMode = "map" | "sequence" | "enzymes" | "features" | "history";
+
+export interface FeatureDraft {
+  feature_type: string;
+  start: number;
+  end: number;
+  strand: Strand;
+  label: string;
+}

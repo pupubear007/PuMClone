@@ -90,7 +90,7 @@ pub fn cut_positions_for_digest(
 ) -> Vec<usize> {
     let mut cuts: Vec<usize> = sites
         .iter()
-        .map(|s| enzyme.top_strand_cut(s.position, s.strand) % seq_len.max(1))
+        .map(|s| enzyme.top_strand_cut(s.position, s.strand, seq_len))
         .collect();
     cuts.sort();
     cuts.dedup();
@@ -124,20 +124,42 @@ pub fn simulate_digest(
         digest_linear(sequence, &cuts)
     };
 
-    for frag in &mut fragments {
-        annotate_overhang(sequence, frag, enzyme);
+    for (i, frag) in fragments.iter_mut().enumerate() {
+        let cut_pos = if i + 1 < cuts.len() {
+            cuts[i + 1]
+        } else if circular && !cuts.is_empty() {
+            cuts[0]
+        } else {
+            frag.end.min(sequence.len())
+        };
+        annotate_overhang(sequence, frag, enzyme, cuts.get(i).copied().unwrap_or(0), cut_pos);
     }
     fragments
 }
 
-fn annotate_overhang(sequence: &str, frag: &mut DigestFragment, enzyme: &RestrictionEnzyme) {
+fn annotate_overhang(
+    sequence: &str,
+    frag: &mut DigestFragment,
+    enzyme: &RestrictionEnzyme,
+    cut_start: usize,
+    cut_end: usize,
+) {
     frag.overhang_length = enzyme.overhang;
-    if enzyme.overhang == 0 || frag.end > sequence.len() {
+    if enzyme.overhang == 0 {
+        frag.overhang_5.clear();
         return;
     }
     let oh = enzyme.overhang.unsigned_abs() as usize;
-    if frag.end + oh <= sequence.len() {
-        frag.overhang_5 = sequence[frag.end..frag.end + oh].to_string();
+    if enzyme.overhang > 0 {
+        // 5′ overhang: bases on top strand immediately 3′ of the cut
+        if cut_end + oh <= sequence.len() {
+            frag.overhang_5 = sequence[cut_end..cut_end + oh].to_string();
+        }
+    } else {
+        // 3′ overhang: bases on top strand immediately 5′ of the cut
+        if cut_start >= oh {
+            frag.overhang_5 = sequence[cut_start - oh..cut_start].to_string();
+        }
     }
 }
 
@@ -219,34 +241,45 @@ mod tests {
     }
 
     #[test]
-    fn ecori_cut_is_strand_aware() {
+    fn ecori_forward_and_reverse_cuts_symmetric() {
         let enzyme = find_enzyme("EcoRI").unwrap();
-        let site = RestrictionSite {
-            enzyme: "EcoRI".into(),
-            position: 0,
-            strand: 1,
-            site: "GAATTC".into(),
-        };
-        assert_eq!(enzyme.top_strand_cut(site.position, site.strand), 1);
+        assert_eq!(enzyme.top_strand_cut(0, 1, 10), 1);
+        assert_eq!(enzyme.top_strand_cut(4, -1, 10), 9);
     }
 
     #[test]
-    fn bsai_forward_and_reverse_cuts_differ() {
+    fn bsai_reverse_cut_is_upstream() {
         let enzyme = find_enzyme("BsaI").unwrap();
-        let fwd = enzyme.top_strand_cut(10, 1);
-        let rev = enzyme.top_strand_cut(20, -1);
-        assert_eq!(fwd, 17);
-        assert_eq!(rev, 21);
-        assert_ne!(fwd, rev);
+        // GAGACC (RC of GGTCTC) at position 20 → cut 5 bp upstream at 15
+        assert_eq!(enzyme.top_strand_cut(20, -1, 100), 15);
+        assert_eq!(enzyme.top_strand_cut(20, 1, 100), 26);
     }
 
     #[test]
-    fn digest_includes_overhang_metadata() {
-        let seq = "A".repeat(20) + "GAATTC" + &"T".repeat(20);
-        let enzyme = find_enzyme("EcoRI").unwrap();
-        let frags = simulate_digest(&seq, &enzyme, Topology::Linear);
+    fn bsai_golden_gate_overhang_on_forward_cut() {
+        // Construct: ...GGTCTCa + 4bp overhang GCTT at pos 0
+        let seq = "GGTCTCGCTTAAAA";
+        let enzyme = find_enzyme("BsaI").unwrap();
+        let frags = simulate_digest(seq, &enzyme, Topology::Linear);
         assert_eq!(frags.len(), 2);
         assert_eq!(frags[0].overhang_length, 4);
+        assert_eq!(frags[0].overhang_5, "GCTT");
+    }
+
+    #[test]
+    fn pst_i_has_three_prime_overhang() {
+        let enzyme = find_enzyme("PstI").unwrap();
+        assert!(enzyme.overhang < 0);
+    }
+
+    #[test]
+    fn smai_is_blunt() {
+        let enzyme = find_enzyme("SmaI").unwrap();
+        let seq = "CCCGGGATGC";
+        let frags = simulate_digest(seq, &enzyme, Topology::Linear);
+        assert_eq!(frags.len(), 2);
+        assert_eq!(frags[0].overhang_length, 0);
+        assert!(frags[0].overhang_5.is_empty());
     }
 
     #[test]
@@ -256,6 +289,7 @@ mod tests {
             site: "GANTC".into(),
             cut_index_forward: 1,
             cut_index_reverse: 4,
+            reverse_cut_mode: crate::enzymes::ReverseCutMode::Downstream,
             overhang: 4,
         };
         let sites = find_sites("GGATTCAAAA", &enzyme, false);

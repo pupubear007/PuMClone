@@ -1,14 +1,15 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { writeTextFile, readTextFile } from "@tauri-apps/plugin-fs";
 import { CircularMap } from "./components/CircularMap";
 import { EnzymePanel } from "./components/EnzymePanel";
+import { FeatureEditor } from "./components/FeatureEditor";
 import { FeatureTable } from "./components/FeatureTable";
 import { HistoryPanel } from "./components/HistoryPanel";
 import { LinearView } from "./components/LinearView";
 import { Sidebar } from "./components/Sidebar";
 import { useAppStore } from "./store";
-import type { ViewMode } from "./types";
+import type { FeatureDraft, ViewMode } from "./types";
 
 const TABS: { id: ViewMode; label: string }[] = [
   { id: "map", label: "Map" },
@@ -51,10 +52,15 @@ function App() {
     undo,
     redo,
     deleteFeature,
+    addFeature,
+    updateFeature,
     saveProject,
     openProject,
     gcContent,
   } = useAppStore();
+
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editorMode, setEditorMode] = useState<"create" | "edit">("create");
 
   useEffect(() => {
     init();
@@ -108,6 +114,63 @@ function App() {
     if (content) await writeTextFile(path, content);
   };
 
+  const cycleTab = (direction: 1 | -1) => {
+    const idx = TABS.findIndex((t) => t.id === viewMode);
+    const next = TABS[(idx + direction + TABS.length) % TABS.length];
+    setViewMode(next.id);
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key === "z" && !e.shiftKey) {
+        e.preventDefault();
+        undo();
+      } else if (mod && (e.key === "Z" || (e.key === "z" && e.shiftKey))) {
+        e.preventDefault();
+        redo();
+      } else if (mod && e.key === "s") {
+        e.preventDefault();
+        handleSaveProject();
+      } else if (mod && e.key === "o") {
+        e.preventDefault();
+        handleOpenProject();
+      } else if (mod && e.key === "i") {
+        e.preventDefault();
+        handleImport();
+      } else if (mod && e.key === "e") {
+        e.preventDefault();
+        handleExport();
+      } else if (e.key === "[" && mod) {
+        e.preventDefault();
+        cycleTab(-1);
+      } else if (e.key === "]" && mod) {
+        e.preventDefault();
+        cycleTab(1);
+      } else if (e.key === "n" && mod && activeSequence) {
+        e.preventDefault();
+        setEditorMode("create");
+        setEditorOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
+  const handleFeatureSave = async (draft: FeatureDraft) => {
+    if (editorMode === "create") {
+      await addFeature(draft);
+    } else if (selectedFeatureId) {
+      await updateFeature(draft, selectedFeatureId);
+    }
+    setEditorOpen(false);
+  };
+
+  const editingFeature =
+    editorMode === "edit" && selectedFeatureId
+      ? activeSequence?.features.find((f) => f.id === selectedFeatureId) ?? null
+      : null;
+
   return (
     <div className="flex h-full flex-col">
       <header className="flex items-center gap-2 border-b border-[var(--border)] bg-[var(--bg-secondary)] px-4 py-2">
@@ -119,16 +182,26 @@ function App() {
           <span className="text-xs text-[var(--text-secondary)]">v0.1</span>
         </div>
 
-        <button onClick={handleOpenProject} className="btn-secondary">Open Project</button>
-        <button onClick={handleSaveProject} className="btn-secondary">Save Project</button>
-        <button onClick={handleImport} className="btn-secondary">Import</button>
-        <button onClick={handleExport} className="btn-secondary" disabled={!activeSequence}>
+        <button onClick={handleOpenProject} className="btn-secondary" title="⌘O">
+          Open Project
+        </button>
+        <button onClick={handleSaveProject} className="btn-secondary" title="⌘S">
+          Save Project
+        </button>
+        <button onClick={handleImport} className="btn-secondary" title="⌘I">
+          Import
+        </button>
+        <button onClick={handleExport} className="btn-secondary" disabled={!activeSequence} title="⌘E">
           Export
         </button>
         <button onClick={loadSample} className="btn-secondary">Load pUC19</button>
         <div className="w-px h-6 bg-[var(--border)] mx-1" />
-        <button onClick={undo} className="btn-secondary" disabled={!canUndo}>Undo</button>
-        <button onClick={redo} className="btn-secondary" disabled={!canRedo}>Redo</button>
+        <button onClick={undo} className="btn-secondary" disabled={!canUndo} title="⌘Z">
+          Undo
+        </button>
+        <button onClick={redo} className="btn-secondary" disabled={!canRedo} title="⌘⇧Z">
+          Redo
+        </button>
         <div className="w-px h-6 bg-[var(--border)] mx-1" />
         <button onClick={toggleTopology} className="btn-secondary" disabled={!activeSequence}>
           Toggle topology
@@ -220,9 +293,19 @@ function App() {
                 {viewMode === "features" && (
                   <FeatureTable
                     features={activeSequence.features}
+                    sequenceLength={activeSequence.sequence.length}
                     selectedId={selectedFeatureId}
                     onSelect={setSelectedFeature}
                     onDelete={deleteFeature}
+                    onAdd={() => {
+                      setEditorMode("create");
+                      setEditorOpen(true);
+                    }}
+                    onEdit={(id) => {
+                      setSelectedFeature(id);
+                      setEditorMode("edit");
+                      setEditorOpen(true);
+                    }}
                   />
                 )}
                 {viewMode === "history" && <HistoryPanel events={history} />}
@@ -245,6 +328,15 @@ function App() {
           )}
         </main>
       </div>
+
+      <FeatureEditor
+        open={editorOpen}
+        mode={editorMode}
+        sequenceLength={activeSequence?.sequence.length ?? 0}
+        initial={editingFeature}
+        onSave={handleFeatureSave}
+        onClose={() => setEditorOpen(false)}
+      />
     </div>
   );
 }

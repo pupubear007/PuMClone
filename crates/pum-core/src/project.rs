@@ -162,3 +162,33 @@ impl AppState {
         self.save_snapshot();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::{SequenceDocument, Topology};
+    use serde_json::json;
+
+    #[test]
+    fn saved_project_round_trip_preserves_state() {
+        let mut state = AppState::new();
+        let seq = SequenceDocument::new("test-seq", "ATGCATGC", Topology::Circular);
+        let seq_id = seq.id.clone();
+        state.project.add_sequence(seq);
+        state.record_change("import", "Imported sequence", &seq_id, json!({}));
+        state.record_change("annotate", "Added feature", &seq_id, json!({}));
+
+        let saved = state.to_saved();
+        let json_str = serde_json::to_string(&saved).unwrap();
+        let parsed: SavedProject = serde_json::from_str(&json_str).unwrap();
+
+        let mut restored = AppState::new();
+        restored.load_saved(parsed);
+
+        assert_eq!(restored.project.sequences.len(), 1);
+        assert_eq!(restored.project.sequences[0].name, "test-seq");
+        assert_eq!(restored.project.sequences[0].sequence, "ATGCATGC");
+        assert_eq!(restored.history.events().len(), 2);
+        assert_eq!(restored.project.sequences[0].topology, Topology::Circular);
+    }
+}

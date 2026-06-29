@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, useEffect } from "react";
 import type { RestrictionSite, SequenceDocument } from "../types";
-import { assignFeatureRings, featureLabel, featureLength } from "../utils/features";
+import { assignFeatureRings, featureLabel } from "../utils/features";
 
 interface Props {
   sequence: SequenceDocument;
@@ -60,7 +60,6 @@ export function LinearView({ sequence, sites, selectedFeatureId, onSelectFeature
           minHeight: RULER_HEIGHT + tracksHeight + SEQUENCE_ROW_HEIGHT,
         }}
       >
-        {/* Ruler */}
         <svg width={totalWidth + 16} height={RULER_HEIGHT} className="block ml-2 mt-2">
           <line x1={0} y1={RULER_HEIGHT - 1} x2={totalWidth} y2={RULER_HEIGHT - 1} stroke="#3d5470" />
           {rulerMarks.map((pos) => (
@@ -80,7 +79,6 @@ export function LinearView({ sequence, sites, selectedFeatureId, onSelectFeature
           ))}
         </svg>
 
-        {/* Restriction site markers */}
         {sites.map((site, i) => (
           <div
             key={`${site.enzyme}-${site.position}-${i}`}
@@ -97,18 +95,17 @@ export function LinearView({ sequence, sites, selectedFeatureId, onSelectFeature
           />
         ))}
 
-        {/* Feature tracks */}
         <div className="relative ml-2" style={{ height: tracksHeight, marginTop: 4 }}>
-          {slots.map(({ feature, ring }) => {
-            const width = Math.max(featureLength(feature, length) * BASE_WIDTH, 3);
+          {slots.map(({ feature, segment, ring }) => {
+            const width = Math.max((segment.end - segment.start) * BASE_WIDTH, 3);
             const selected = feature.id === selectedFeatureId;
             const label = featureLabel(feature);
             return (
               <div
-                key={feature.id}
+                key={`${feature.id}-${segment.start}-${segment.end}`}
                 className="absolute rounded-sm cursor-pointer transition-all"
                 style={{
-                  left: feature.start * BASE_WIDTH,
+                  left: segment.start * BASE_WIDTH,
                   width,
                   height: TRACK_HEIGHT,
                   top: ring * (TRACK_HEIGHT + 4),
@@ -118,9 +115,8 @@ export function LinearView({ sequence, sites, selectedFeatureId, onSelectFeature
                   boxShadow: selected ? "0 0 8px rgba(59,158,255,0.45)" : "none",
                 }}
                 onClick={() => onSelectFeature(feature.id)}
-                title={`${label} (${feature.start + 1}..${feature.end}) ${feature.strand > 0 ? "+" : "−"}`}
+                title={`${label} (${segment.start + 1}..${segment.end}) ${feature.strand > 0 ? "+" : "−"}`}
               >
-                {/* Strand arrow */}
                 <div
                   className="absolute top-1/2 -translate-y-1/2 w-0 h-0"
                   style={
@@ -149,7 +145,6 @@ export function LinearView({ sequence, sites, selectedFeatureId, onSelectFeature
           })}
         </div>
 
-        {/* Sequence row — groups of 10 with position labels */}
         <div className="ml-2 mt-3 pb-4" style={{ width: totalWidth }}>
           {Array.from({ length: Math.ceil(length / 10) }, (_, group) => {
             const start = group * 10;

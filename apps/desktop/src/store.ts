@@ -4,6 +4,8 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { writeTextFile } from "@tauri-apps/plugin-fs";
 import type {
   DigestResult,
+  Feature,
+  FeatureDraft,
   HistoryEvent,
   Project,
   RestrictionEnzyme,
@@ -11,6 +13,43 @@ import type {
   SequenceDocument,
   ViewMode,
 } from "./types";
+
+function featureColor(featureType: string): string {
+  switch (featureType.toLowerCase()) {
+    case "cds":
+      return "#4A90D9";
+    case "promoter":
+      return "#E85D75";
+    case "terminator":
+      return "#7B68EE";
+    case "rep_origin":
+    case "origin":
+    case "ori":
+      return "#F5A623";
+    case "misc_feature":
+      return "#8B9DC3";
+    case "primer_bind":
+      return "#50C878";
+    case "regulatory":
+      return "#FF6B9D";
+    default:
+      return "#6C8EBF";
+  }
+}
+
+function draftToFeature(draft: FeatureDraft, existing?: Feature): Feature {
+  return {
+    id: existing?.id ?? crypto.randomUUID(),
+    feature_type: draft.feature_type,
+    start: draft.start,
+    end: draft.end,
+    strand: draft.strand,
+    label: draft.label,
+    color: existing?.color ?? featureColor(draft.feature_type),
+    qualifiers: existing?.qualifiers ?? {},
+    segments: existing?.segments ?? [],
+  };
+}
 
 interface AppStore {
   project: Project | null;
@@ -48,6 +87,8 @@ interface AppStore {
   undo: () => Promise<void>;
   redo: () => Promise<void>;
   deleteFeature: (featureId: string) => Promise<void>;
+  addFeature: (draft: FeatureDraft) => Promise<void>;
+  updateFeature: (draft: FeatureDraft, featureId: string) => Promise<void>;
   saveProject: () => Promise<void>;
   openProject: (content: string) => Promise<void>;
   refreshStats: () => Promise<void>;
@@ -211,6 +252,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       sequence: seq.sequence,
       enzymeName,
       topology: seq.topology,
+      alphabet: seq.alphabet,
     });
     set({ digestResult: result, viewMode: "enzymes" });
   },
@@ -263,6 +305,23 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const seq = activeSequence(get().project, get().activeSequenceId);
     if (!seq) return;
     await invoke("delete_feature", { sequenceId: seq.id, featureId });
+    await get().refreshProject();
+  },
+
+  addFeature: async (draft) => {
+    const seq = activeSequence(get().project, get().activeSequenceId);
+    if (!seq) return;
+    const feature = draftToFeature(draft);
+    await invoke("add_feature", { sequenceId: seq.id, feature });
+    await get().refreshProject();
+  },
+
+  updateFeature: async (draft, featureId) => {
+    const seq = activeSequence(get().project, get().activeSequenceId);
+    if (!seq) return;
+    const existing = seq.features.find((f) => f.id === featureId);
+    const feature = draftToFeature(draft, existing);
+    await invoke("update_feature", { sequenceId: seq.id, feature });
     await get().refreshProject();
   },
 

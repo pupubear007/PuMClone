@@ -157,3 +157,88 @@ pub fn orfs_to_features(orfs: &[Orf]) -> Vec<Feature> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pum_core::Topology;
+
+    #[test]
+    fn finds_forward_orf_in_frame_zero() {
+        // ATG (0) + 10 codons + TAA
+        let seq = "ATGAAACCCGGGTTTAAATGA";
+        let orfs = find_orfs(seq, 9);
+        assert_eq!(orfs.len(), 1);
+        assert_eq!(orfs[0].start, 0);
+        assert_eq!(orfs[0].strand, Strand::Forward);
+        assert_eq!(orfs[0].frame, 1);
+    }
+
+    #[test]
+    fn min_length_filters_short_orfs() {
+        let seq = "ATGTAA";
+        let orfs = find_orfs(seq, 9);
+        assert!(orfs.is_empty());
+        let orfs2 = find_orfs(seq, 3);
+        assert_eq!(orfs2.len(), 1);
+    }
+
+    #[test]
+    fn finds_reverse_strand_orf() {
+        let orf_seq = "ATGAAACCCGGGTTTAAATGA";
+        let seq = pum_core::reverse_complement(orf_seq);
+        let orfs = find_orfs(&seq, 9);
+        assert!(orfs.iter().any(|o| o.strand == Strand::Reverse));
+    }
+
+    #[test]
+    fn circular_wraparound_orf_detected() {
+        // ORF spans origin: start near end, stop near beginning
+        let len = 30;
+        let mut seq = vec![b'N'; len];
+        // Frame 0 at position 27: ATG
+        seq[27] = b'A';
+        seq[28] = b'T';
+        seq[29] = b'G';
+        // Stop TAA at position 3
+        seq[3] = b'T';
+        seq[4] = b'A';
+        seq[5] = b'A';
+        let seq: String = seq.into_iter().map(|b| b as char).collect();
+        let orfs = find_orfs_with_topology(&seq, 9, Topology::Circular);
+        assert!(
+            orfs.iter().any(|o| o.start == 27 && o.end == 6),
+            "expected wraparound ORF, got {:?}",
+            orfs
+        );
+    }
+
+    #[test]
+    fn wraparound_orfs_are_deduplicated() {
+        let len = 30;
+        let mut seq = vec![b'N'; len];
+        seq[27] = b'A';
+        seq[28] = b'T';
+        seq[29] = b'G';
+        seq[3] = b'T';
+        seq[4] = b'A';
+        seq[5] = b'A';
+        let seq: String = seq.into_iter().map(|b| b as char).collect();
+        let orfs = find_orfs_with_topology(&seq, 9, Topology::Circular);
+        let wrap = orfs
+            .iter()
+            .filter(|o| o.start == 27 && o.end == 6)
+            .count();
+        assert_eq!(wrap, 1);
+    }
+
+    #[test]
+    fn multiple_frames_on_forward_strand() {
+        // Frame 0 ORF at 0, frame 1 ORF at 13
+        let seq = "ATGAAATTTTAANATGAAATTTTAA";
+        let orfs = find_orfs(seq, 9);
+        assert!(orfs.len() >= 2);
+        assert!(orfs.iter().any(|o| o.frame == 1));
+        assert!(orfs.iter().any(|o| o.frame == 2));
+    }
+}

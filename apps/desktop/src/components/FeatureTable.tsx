@@ -1,18 +1,36 @@
 import type { Feature } from "../types";
-import { displayFeatures, featureLabel } from "../utils/features";
+import { displayFeatures, featureLabel, formatFeatureLocation } from "../utils/features";
 
 interface Props {
   features: Feature[];
+  sequenceLength: number;
   selectedId: string | null;
   onSelect: (id: string) => void;
   onDelete: (id: string) => void;
+  onAdd: () => void;
+  onEdit: (id: string) => void;
 }
 
-export function FeatureTable({ features, selectedId, onSelect, onDelete }: Props) {
+export function FeatureTable({
+  features,
+  sequenceLength,
+  selectedId,
+  onSelect,
+  onDelete,
+  onAdd,
+  onEdit,
+}: Props) {
   const sorted = displayFeatures(features);
 
   return (
-    <div className="overflow-auto rounded-lg border border-[var(--border)]">
+    <div className="space-y-3">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-semibold">Annotations</h3>
+        <button onClick={onAdd} className="btn-secondary text-xs">
+          Add Feature
+        </button>
+      </div>
+      <div className="overflow-auto rounded-lg border border-[var(--border)]">
       <table className="w-full text-left text-sm">
         <thead className="bg-[var(--bg-tertiary)] text-xs uppercase text-[var(--text-secondary)]">
           <tr>
@@ -46,11 +64,25 @@ export function FeatureTable({ features, selectedId, onSelect, onDelete }: Props
                 </td>
                 <td className="px-3 py-2 text-[var(--text-secondary)]">{f.feature_type}</td>
                 <td className="px-3 py-2 font-mono text-xs">
-                  {f.start + 1}..{f.end}
+                  {formatFeatureLocation(f, sequenceLength)}
                 </td>
                 <td className="px-3 py-2">{f.strand === 1 ? "+" : "−"}</td>
-                <td className="px-3 py-2">{f.end - f.start} bp</td>
                 <td className="px-3 py-2">
+                  {f.segments && f.segments.length > 1
+                    ? f.segments.reduce((s, seg) => s + (seg.end - seg.start), 0)
+                    : f.end - f.start}{" "}
+                  bp
+                </td>
+                <td className="px-3 py-2 space-x-2">
+                  <button
+                    className="text-xs text-[var(--accent)] hover:underline"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onEdit(f.id);
+                    }}
+                  >
+                    Edit
+                  </button>
                   <button
                     className="text-xs text-red-400 hover:underline"
                     onClick={(e) => {
@@ -66,6 +98,7 @@ export function FeatureTable({ features, selectedId, onSelect, onDelete }: Props
           )}
         </tbody>
       </table>
+      </div>
     </div>
   );
 }
