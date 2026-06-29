@@ -1,5 +1,7 @@
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
+import { save } from "@tauri-apps/plugin-dialog";
+import { writeTextFile } from "@tauri-apps/plugin-fs";
 import type {
   DigestResult,
   HistoryEvent,
@@ -266,8 +268,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   saveProject: async () => {
     const content = await invoke<string>("save_project");
-    const { save } = await import("@tauri-apps/plugin-dialog");
-    const { writeTextFile } = await import("@tauri-apps/plugin-fs");
     const path = await save({
       filters: [{ name: "PuMClone Project", extensions: ["pum", "json"] }],
       defaultPath: `${get().project?.name ?? "project"}.pum`,
